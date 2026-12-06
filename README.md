@@ -2,13 +2,11 @@
 
 
 ### Static Malware Analysis Toolkit
-
-**Developed by 5kidRo0t**  
-**Version: 0.2**
+**Version: 0.3**
 
 ![Python](https://img.shields.io/badge/Python-3.x-blue?logo=python)
 ![Platform](https://img.shields.io/badge/Platform-Linux-green?logo=linux)
-![Version](https://img.shields.io/badge/Version-0.2-orange)
+![Version](https://img.shields.io/badge/Version-0.3-orange)
 ![Purpose](https://img.shields.io/badge/Purpose-Malware%20Analysis-red)
 
 ---
@@ -25,9 +23,9 @@ The objective is simple: **save time, organize information and make the initial 
 
 Hextopsy does not attempt to replace the tools it uses. Instead, it acts as a lightweight wrapper that coordinates their execution and organizes their results.
 
-## ⚙️ Version 0.2 — Features
+## ⚙️ Version 0.3 — Features
 
-Version 0.2 introduces an integrated YARA rule generation module while maintaining the automated information extraction functionality from the previous release.
+Version 0.3 maintains the automated static information extraction and YARA rule generation functionality introduced in previous releases.
 
 Currently, Hextopsy supports the following tools:
 
@@ -109,21 +107,74 @@ To use the complete functionality, make sure all six analysis tools are installe
 - GNU Strings
 - YARA
 
-**Important:** PECheck requires its corresponding database file. The current version uses the following REMnux-specific path:
+**Important:** PECheck requires Python 3 and the `pefile` Python package. Hextopsy uses the standard PECheck script from the official Didier Stevens Suite repository.
 
-```text
-/var/lib/gems/2.5.0/gems/pedump-0.5.4/data/userdb.txt
-```
-
-If your installation uses a different location, you may need to adjust the path in `hextopsy.py`.
+PECheck does not require the REMnux-specific RubyGems database path previously used by Hextopsy.
 
 YARA is required to validate the generated rules. If the YARA executable is unavailable, rule validation cannot be performed.
 
 ### Recommended environment
 
-Hextopsy is currently intended for Linux environments, particularly malware-analysis distributions such as REMnux.
+Hextopsy is designed for Linux environments, particularly Ubuntu/Debian-based distributions and malware-analysis environments such as REMnux.
 
-Some of the required utilities may already be included in your distribution.
+The following instructions describe how to prepare the dependencies on Ubuntu 24.04 and compatible Debian/Ubuntu-based systems.
+
+### Installing dependencies (Ubuntu 24.04)
+
+Update the package lists:
+
+```bash
+sudo apt update
+```
+
+Install the available system dependencies:
+
+```bash
+sudo apt install python3 python3-pefile binwalk libimage-exiftool-perl yara binutils git wget
+```
+
+Install FLOSS using pipx:
+
+```bash
+sudo apt install pipx
+pipx install --pip-args='--pre' flare-floss
+pipx ensurepath
+```
+
+If FLOSS is not immediately available, close and reopen the terminal.
+
+Install PECheck:
+
+```bash
+mkdir -p ~/.local/bin
+
+wget -O ~/.local/bin/pecheck.py \
+https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/master/pecheck.py
+
+chmod +x ~/.local/bin/pecheck.py
+
+sed -i '1s|#!/usr/bin/env python$|#!/usr/bin/env python3|' ~/.local/bin/pecheck.py
+```
+
+Install PEframe:
+
+```text
+Installation instructions will be added after its installation method has been verified.
+```
+
+Make sure `~/.local/bin` is included in your PATH.
+
+After installing the dependencies, verify their availability:
+
+```bash
+for tool in binwalk pecheck.py peframe exiftool floss strings yara; do
+    if command -v "$tool" >/dev/null 2>&1; then
+        printf "[OK] %-12s %s\n" "$tool" "$(command -v "$tool")"
+    else
+        printf "[MISSING] %s\n" "$tool"
+    fi
+done
+```
 
 If an analysis utility is missing, Hextopsy will report it as `NOT FOUND` and continue with the remaining available tools.
 
@@ -154,8 +205,8 @@ You will then be asked where you want to save the generated reports.
 Example:
 
 ```text
-[*] Select the directory where reports will be saved.
-[*] Example: /home/remnux/Documents/Analysis
+[*] Select the directory where you want to save the reports.
+[*] Example: /home/user/Documents/Analysis
 [*] Press ENTER to use the current directory.
 
 Output directory:
