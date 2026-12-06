@@ -127,16 +127,15 @@ Update the package lists:
 sudo apt update
 ```
 
-Install the available system dependencies:
+Install the required system packages:
 
 ```bash
-sudo apt install python3 python3-pefile binwalk libimage-exiftool-perl yara binutils git wget
+sudo apt install python3 python3-pefile binwalk libimage-exiftool-perl yara binutils git wget pipx
 ```
 
 Install FLOSS using pipx:
 
 ```bash
-sudo apt install pipx
 pipx install --pip-args='--pre' flare-floss
 pipx ensurepath
 ```
@@ -147,20 +146,26 @@ Install PECheck:
 
 ```bash
 mkdir -p ~/.local/bin
-
-wget -O ~/.local/bin/pecheck.py \
-https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/master/pecheck.py
-
+wget -O ~/.local/bin/pecheck.py https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/master/pecheck.py
 chmod +x ~/.local/bin/pecheck.py
-
 sed -i '1s|#!/usr/bin/env python$|#!/usr/bin/env python3|' ~/.local/bin/pecheck.py
 ```
 
 Install PEframe:
 
-```text
-Installation instructions will be added after its installation method has been verified.
+Install the system dependencies required by PEframe:
+
+```bash
+sudo apt install python3-dev build-essential libmagic-dev libssl-dev swig
 ```
+
+Install PEframe DS using pipx:
+
+```bash
+pipx install peframe-ds
+```
+
+This installs the maintained PEframe DS fork in an isolated Python environment. The command-line executable is `peframe`.
 
 Make sure `~/.local/bin` is included in your PATH.
 
