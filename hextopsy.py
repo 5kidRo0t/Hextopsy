@@ -25,11 +25,7 @@ from pathlib import Path
 
 TOOLS = {
     "binwalk": ["binwalk"],
-    "pecheck": [
-        "pecheck.py",
-        "-d",
-        "/var/lib/gems/2.5.0/gems/pedump-0.5.4/data/userdb.txt"
-    ],
+    "pecheck": ["pecheck.py"],
     "peframe": ["peframe"],
     "exiftool": ["exiftool"],
     "floss": ["floss"],
