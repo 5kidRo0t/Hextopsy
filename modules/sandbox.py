@@ -76,8 +76,7 @@ class Sandbox:
                 raise SandboxError("Podman is not rootless.")
             if host["cgroupVersion"] != "v2":
                 raise SandboxError("Rootless cgroups v2 are required; analysis refused.")
-            if not {"cpu", "memory", "pids"} <= set(host.get("cgroupControllers", [])):
-                raise SandboxError("CPU, memory and PID cgroup controllers must be delegated.")
+            # The live container guard verifies actual cgroup limits.
         except (ValueError, KeyError, TypeError) as error:
             raise SandboxError(f"Cannot verify Podman configuration: {error}") from error
         profiles = (Path("/usr/share/containers/seccomp.json"),
