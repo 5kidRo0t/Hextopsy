@@ -15,12 +15,8 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 import sys
-import shutil
-import subprocess
-import tempfile
-import time
-import os
-import signal
+from modules.sandbox import Sandbox, SandboxError, StagedSample, atomic_write, protect_sample, terminal_safe
+from modules.yaragen import generate_rule
 from pathlib import Path
 
 TOOLS = {
@@ -51,63 +47,15 @@ LIMITS = {
 }
 
 
-def stop_process(process):
-
-    try:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGTERM)
-        else:
-            process.terminate()
-
-        process.wait(timeout=3)
-
-    except subprocess.TimeoutExpired:
-
-        if os.name == "posix":
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            process.kill()
-
-        process.wait()
-
-    except ProcessLookupError:
-        pass
-    
-def generate_yara(sample, output_dir):
-
-    yaragen = Path(__file__).resolve().parent / "modules" / "yaragen.py"
-
-    if not yaragen.is_file():
-        print("[!] YARA generator module not found.")
-        return
-
-    output_file = output_dir / f"{sample.stem}.yar"
-
+def generate_yara(box, staged, output_dir):
+    output_file = output_dir / f"{staged.original.stem}.yar"
     print("\n[*] Starting YARA rule generation...\n")
+    code = generate_rule(box, staged, output_file)
+    if code == 0:
+        print("\n[+] YARA rule successfully generated.")
+    else:
+        print("\n[!] YARA rule generation failed.")
 
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(yaragen),
-                str(sample.resolve()),
-                "-o",
-                str(output_file)
-            ],
-            check=False
-        )
-
-        if result.returncode == 0:
-            print("\n[+] YARA rule successfully generated.")
-
-        else:
-            print("\n[!] YARA rule generation failed.")
-
-    except OSError as error:
-        print(f"[!] Unable to execute YARA generator: {error}")
 
 def main():
 
@@ -115,22 +63,22 @@ def main():
         print("Usage: python3 hextopsy.py <file>")
         sys.exit(1)
 
-    sample = Path(sys.argv[1])
+    sample = Path(sys.argv[1]).expanduser()
 
     if not sample.is_file():
-        print(f"[!] File not found: {sample}")
+        print(f"[!] File not found: {terminal_safe(sample)}")
         sys.exit(1)
 
     def show_banner():
 
         banner = "@@@  @@@  @@@@@@@@  @@@  @@@  @@@@@@@   @@@@@@   @@@@@@@    @@@@@@   @@@ @@@\n@@@  @@@  @@@@@@@@  @@@  @@@  @@@@@@@  @@@@@@@@  @@@@@@@@  @@@@@@@   @@@ @@@\n@@!  @@@  @@!       @@!  !@@    @@!    @@!  @@@  @@!  @@@  !@@       @@! !@@\n!@!  @!@  !@!       !@!  @!!    !@!    !@!  @!@  !@!  @!@  !@!       !@! @!!\n@!@!@!@!  @!!!:!     !@@!@!     @!!    @!@  !@!  @!@@!@!   !!@@!!     !@!@!\n!!!@!!!!  !!!!!:      @!!!      !!!    !@!  !!!  !!@!!!     !!@!!!     @!!!\n!!:  !!!  !!:        !: :!!     !!:    !!:  !!!  !!:            !:!    !!:\n:!:  !:!  :!:       :!:  !:!    :!:    :!:  !:!  :!:           !:!     :!:\n::   :::   :: ::::   ::  :::     ::    ::::: ::   ::       :::: ::      ::\n :   : :  : :: ::    :   ::      :      : :  :    :        :: : :       :\n\n"
         print(banner)
-        print("                 Hextopsy | Ver. 0.1")
+        print("                 Hextopsy | Ver. 0.4")
         print("                    by 5kidRo0t")
         print("          Static Malware Analysis Toolkit")
         print("\n" + "=" * 58 + "\n")
     show_banner()
-    print(f"\n[*] Analyzing: {sample.name}\n")
+    print(f"\n[*] Analyzing: {terminal_safe(sample.name)}\n")
 
     print("[*] Select the directory where you want to save the reports.")
     print("[*] Example: /home/remnux/Documents/Analysis")
@@ -153,149 +101,62 @@ def main():
         print(f"[!] Unable to use directory: {error}")
         sys.exit(1)
 
-    print(f"\n[+] Reports saved to: {output_dir.resolve()}\n")
+    print(f"\n[+] Reports saved to: {terminal_safe(output_dir.resolve())}\n")
 
-    available = []
-    unavailable = []
     results = {}
+    try:
+        # The input and outputs must never refer to the same file.
+        protect_sample(sample, [output_dir / report for report in REPORTS.values()]
+                       + [output_dir / f"{sample.stem}.yar"])
+        box = Sandbox()
+        print("[*] Verifying rootless Podman isolation...")
+        box.probe()
+        print("[+] Isolation verified. No sample will be passed to host analysis tools.\n")
 
-    for tool, command in TOOLS.items():
+        with StagedSample(sample) as staged:
+            for tool, command in TOOLS.items():
+                output_file = output_dir / REPORTS[tool]
+                timeout = LIMITS[tool]["timeout"]
+                max_output = LIMITS[tool]["max_output_mb"] * 1024 * 1024
+                print(f"[*] Running {tool}...")
 
-        if shutil.which(command[0]):
-            available.append(tool)
-        else:
-            unavailable.append(tool)
+                result = box.run(staged.input, command[0], [staged.container_path],
+                                 timeout=timeout, max_output=max_output)
+                report = result.stdout
+                if result.stderr:
+                    report += "\n\n--- STDERR ---\n" + result.stderr
+                report += f"\n\n--- STATUS: {result.status} ---\n"
+                report += f"--- Exit code: {result.exit_code} ---\n"
+                atomic_write(output_file, report)
+                results[tool] = result.status
 
-    if not available:
-        print("[!] No analysis tools are available.")
-        sys.exit(1)
+                if result.status == "COMPLETED":
+                    print(f"[+] Report generated: {terminal_safe(output_file)}")
+                elif result.status == "ERROR":
+                    print(f"[!] {tool} finished with errors. Exit code: {result.exit_code}")
+                    print(f"[+] Report generated: {terminal_safe(output_file)}")
+                else:
+                    print(f"[!] {tool} interrupted: {result.status}")
+                    print(f"[+] Partial results saved: {terminal_safe(output_file)}")
 
-    for tool in available:
+            generate_yara(box, staged, output_dir)
 
-        output_file = output_dir / REPORTS[tool]
+    except (SandboxError, OSError, EOFError) as error:
+        print(f"[!] Analysis aborted: {terminal_safe(error)}", file=sys.stderr)
+        print("[!] No host-tool fallback. Previously completed reports are retained.")
+        return 2
+    except KeyboardInterrupt:
+        print("\n[!] Analysis cancelled.", file=sys.stderr)
+        return 130
 
-        timeout = LIMITS[tool]["timeout"]
-        max_output = LIMITS[tool]["max_output_mb"] * 1024 * 1024
-
-        print(f"[*] Running {tool}...")
-
-        status = "COMPLETED"
-        exit_code = None
-
-        try:
-
-            with tempfile.TemporaryFile() as stdout_tmp, \
-                 tempfile.TemporaryFile() as stderr_tmp:
-
-                process = subprocess.Popen(
-                    TOOLS[tool] + [str(sample)],
-                    stdout=stdout_tmp,
-                    stderr=stderr_tmp,
-                    start_new_session=(os.name == "posix")
-                )
-
-                start_time = time.monotonic()
-
-                while process.poll() is None:
-
-                    elapsed = time.monotonic() - start_time
-
-                    output_size = (
-                        os.fstat(stdout_tmp.fileno()).st_size +
-                        os.fstat(stderr_tmp.fileno()).st_size
-                    )
-
-                    if elapsed > timeout:
-
-                        status = "TIMEOUT"
-                        stop_process(process)
-                        break
-
-                    if output_size > max_output:
-
-                        status = "OUTPUT LIMIT"
-                        stop_process(process)
-                        break
-
-                    time.sleep(0.25)
-
-                exit_code = process.wait()
-
-                if status == "COMPLETED":
-
-                    output_size = (
-                        os.fstat(stdout_tmp.fileno()).st_size +
-                        os.fstat(stderr_tmp.fileno()).st_size
-                    )
-
-                    if output_size > max_output:
-                        status = "OUTPUT LIMIT"
-
-                stdout_tmp.seek(0)
-                stderr_tmp.seek(0)
-
-                stdout_data = stdout_tmp.read().decode(
-                    "utf-8", errors="replace"
-                )
-
-                stderr_data = stderr_tmp.read().decode(
-                    "utf-8", errors="replace"
-                )
-
-            if status == "COMPLETED" and exit_code != 0:
-                status = "ERROR"
-
-            with open(output_file, "w", encoding="utf-8") as report:
-
-                report.write(stdout_data)
-
-                if stderr_data:
-                    report.write("\n\n--- STDERR ---\n")
-                    report.write(stderr_data)
-
-                report.write(f"\n\n--- STATUS: {status} ---\n")
-                report.write(f"--- Exit code: {exit_code} ---\n")
-
-            results[tool] = status
-
-            if status == "COMPLETED":
-                print(f"[+] Report generated: {output_file}")
-
-            elif status == "ERROR":
-                print(f"[!] {tool} finished with errors. Exit code: {exit_code}")
-                print(f"[+] Report generated: {output_file}")
-
-            else:
-                print(f"[!] {tool} interrupted: {status}")
-                print(f"[+] Partial results saved: {output_file}")
-
-        except OSError as error:
-
-            results[tool] = "ERROR"
-            print(f"[!] Error executing {tool}: {error}")
-
-    if unavailable:
-
-        print("\n[!] Unavailable tools:")
-
-        for tool in unavailable:
-            print(f" - {tool}")
-            
-    generate_yara(sample, output_dir)
     print("\n========== HEXTOPSY SUMMARY ==========\n")
-
     for tool in TOOLS:
+        print(f"[{results[tool]}] {tool}")
 
-        if tool in results:
-            print(f"[{results[tool]}] {tool}")
-
-        elif tool in unavailable:
-            print(f"[NOT FOUND] {tool}")
-
-    print(f"\n[*] Reports available at: {output_dir.resolve()}")
+    print(f"\n[*] Reports available at: {terminal_safe(output_dir.resolve())}")
     print("\n=======================================\n")
     print("[*] Process completed.")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

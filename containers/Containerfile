@@ -1,0 +1,51 @@
+# Build only from trusted sources; never include sample/report files in the context.
+FROM docker.io/library/ubuntu:24.04 AS builder
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl python3 python3-venv python3-dev \
+    build-essential libmagic-dev libssl-dev libreadline-dev swig \
+    && rm -rf /var/lib/apt/lists/*
+
+# Separate environments avoid Python dependency clashes between the tools.
+RUN python3 -m venv /opt/peframe \
+    && /opt/peframe/bin/pip install --no-cache-dir 'peframe-ds==7.0.0' \
+    && python3 -m venv /opt/floss \
+    && /opt/floss/bin/pip install --no-cache-dir --pre 'flare-floss==4.0.0a2' \
+    && /opt/peframe/bin/pip check && /opt/floss/bin/pip check
+
+# PECheck is pinned to the upstream commit and verified against its SHA-256.
+RUN curl --fail --silent --show-error --location \
+    https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/b6167ecdd1318709a24406d7dcf32a48fde411bb/pecheck.py \
+    -o /tmp/pecheck.py \
+    && echo 'c65cf107e42d2f7470a6b589ec0890f8009f1b252c640dbd366a0530bcffc097  /tmp/pecheck.py' | sha256sum -c - \
+    && install -m 0755 /tmp/pecheck.py /usr/local/bin/pecheck.py \
+    && sed -i '1c#!/usr/bin/python3' /usr/local/bin/pecheck.py
+
+FROM docker.io/library/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates python3 python3-pefile python3-pyasn1 python3-pyasn1-modules \
+    python3-yara binwalk libimage-exiftool-perl yara binutils file \
+    libmagic1t64 libssl3t64 libreadline8t64 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/peframe /opt/peframe
+COPY --from=builder /opt/floss /opt/floss
+COPY --from=builder /usr/local/bin/pecheck.py /usr/local/bin/pecheck.py
+COPY guard.py /opt/hextopsy/guard.py
+RUN mkdir -p /input /rules \
+    && groupadd -g 65532 hextopsy \
+    && useradd --no-create-home --home-dir /tmp/home --uid 65532 --gid 65532 \
+       --shell /usr/sbin/nologin hextopsy \
+    && chmod 0555 /opt/hextopsy/guard.py \
+    && /usr/bin/python3 -c 'import pefile, peutils, yara' \
+    && /opt/peframe/bin/peframe -h >/dev/null \
+    && /opt/floss/bin/floss -h >/dev/null \
+    && /usr/local/bin/pecheck.py -h >/dev/null \
+    && /usr/bin/binwalk --help >/dev/null \
+    && /usr/bin/exiftool -ver >/dev/null \
+    && /usr/bin/strings --version >/dev/null \
+    && /usr/bin/yara --version >/dev/null
+USER 65532:65532
+WORKDIR /tmp
