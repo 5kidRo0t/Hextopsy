@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python3 -m venv /opt/peframe \
     && /opt/peframe/bin/pip install --no-cache-dir 'peframe-ds==7.0.0' \
     && python3 -m venv /opt/floss \
-    && /opt/floss/bin/pip install --no-cache-dir --pre 'flare-floss==4.0.0a2' \
+    && /opt/floss/bin/pip install --no-cache-dir --pre 'flare-floss==4.0.0a2' 'platformdirs>=4,<5' \
     && /opt/peframe/bin/pip check && /opt/floss/bin/pip check
 
 # PECheck is pinned to the upstream commit and verified against its SHA-256.
