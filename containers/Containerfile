@@ -1,38 +1,53 @@
 # Build only from trusted sources; never include sample/report files in the context.
-FROM docker.io/library/ubuntu:24.04 AS builder
+FROM docker.io/library/python:3.12-slim-trixie AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl python3 python3-venv python3-dev \
+RUN apt-get update -o APT::Update::Error-Mode=any && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    ca-certificates \
     build-essential libmagic-dev libssl-dev libreadline-dev swig \
     && rm -rf /var/lib/apt/lists/*
 
 # Separate environments avoid Python dependency clashes between the tools.
-RUN python3 -m venv /opt/peframe \
-    && /opt/peframe/bin/pip install --no-cache-dir 'peframe-ds==7.0.0' \
+ARG PEFRAME_SPEC=peframe-ds>=7.0.0,<8
+ARG FLOSS_SPEC=flare-floss>=4.0.0a2,<5
+ARG PLATFORMDIRS_SPEC=platformdirs>=4,<5
+
+RUN python3 -m venv /opt/peframe
+
+# PEframe 7.x declares a deprecated external readline package on Linux.
+# CPython already provides readline. Verify that module, then remove only
+# that requirement from the downloaded wheel's metadata and rebuild RECORD.
+RUN /opt/peframe/bin/python -c "import readline; print(readline.__file__)" \
+    && /opt/peframe/bin/python -m venv /tmp/peframe-wheel-tools \
+    && /tmp/peframe-wheel-tools/bin/pip --isolated install --index-url https://pypi.org/simple --no-cache-dir 'wheel>=0.45,<1' \
+    && mkdir -p /tmp/peframe-original /tmp/peframe-unpacked /tmp/peframe-patched \
+    && /tmp/peframe-wheel-tools/bin/pip --isolated download --index-url https://pypi.org/simple --no-cache-dir --no-deps --only-binary=:all: --dest /tmp/peframe-original "$PEFRAME_SPEC" \
+    && /tmp/peframe-wheel-tools/bin/python -m wheel unpack -d /tmp/peframe-unpacked /tmp/peframe-original/*.whl \
+    && /opt/peframe/bin/python -c 'from pathlib import Path; import re; p, = Path("/tmp/peframe-unpacked").glob("*/*.dist-info/METADATA"); raw = p.read_bytes(); nl = b"\r\n" if b"\r\n\r\n" in raw else b"\n"; head, sep, body = raw.partition(nl + nl); assert sep, "Invalid PEframe METADATA"; fields = re.split(rb"\r?\n(?=[^ \t])", head); assert any(re.match(rb"(?i)^Name:[ \t]*peframe[-_]ds$", f) for f in fields), "Unexpected wheel project"; kept = [f for f in fields if not re.match(rb"(?i)^Requires-Dist:[ \t]*readline(?=$|[ \t;(<>=!~\[])", f)]; print("PEframe: obsolete readline requirements removed:", len(fields)-len(kept)); p.write_bytes(nl.join(kept)+sep+body)' \
+    && /tmp/peframe-wheel-tools/bin/python -m wheel pack -d /tmp/peframe-patched /tmp/peframe-unpacked/* \
+    && rm -rf /tmp/peframe-wheel-tools
+
+RUN /opt/peframe/bin/pip --isolated install --index-url https://pypi.org/simple --no-cache-dir /tmp/peframe-patched/*.whl \
+    && /opt/peframe/bin/python -c "import readline, sysconfig; from pathlib import Path; assert Path(readline.__file__).is_relative_to(Path(sysconfig.get_path('stdlib')) / 'lib-dynload')" \
+    && rm -rf /tmp/peframe-original /tmp/peframe-unpacked /tmp/peframe-patched \
     && python3 -m venv /opt/floss \
-    && /opt/floss/bin/pip install --no-cache-dir --pre 'flare-floss==4.0.0a2' 'platformdirs>=4,<5' \
+    && /opt/floss/bin/pip --isolated install --index-url https://pypi.org/simple --no-cache-dir "$FLOSS_SPEC" "$PLATFORMDIRS_SPEC" \
     && /opt/peframe/bin/pip check && /opt/floss/bin/pip check
 
-# PECheck is pinned to the upstream commit and verified against its SHA-256.
-RUN curl --fail --silent --show-error --location \
-    https://raw.githubusercontent.com/DidierStevens/DidierStevensSuite/b6167ecdd1318709a24406d7dcf32a48fde411bb/pecheck.py \
-    -o /tmp/pecheck.py \
-    && echo 'c65cf107e42d2f7470a6b589ec0890f8009f1b252c640dbd366a0530bcffc097  /tmp/pecheck.py' | sha256sum -c - \
-    && install -m 0755 /tmp/pecheck.py /usr/local/bin/pecheck.py \
-    && sed -i '1c#!/usr/bin/python3' /usr/local/bin/pecheck.py
-
-FROM docker.io/library/ubuntu:24.04
+FROM docker.io/library/python:3.12-slim-trixie
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update -o APT::Update::Error-Mode=any && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-pefile python3-pyasn1 python3-pyasn1-modules \
     python3-yara binwalk libimage-exiftool-perl yara binutils file \
     libmagic1t64 libssl3t64 libreadline8t64 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /opt/peframe /opt/peframe
 COPY --from=builder /opt/floss /opt/floss
-COPY --from=builder /usr/local/bin/pecheck.py /usr/local/bin/pecheck.py
+# Vendored upstream PECheck (0.7.20, public domain). No URL needed at build time.
+COPY pecheck.py /usr/local/bin/pecheck.py
+RUN sed -i '1c#!/usr/bin/python3' /usr/local/bin/pecheck.py \
+    && chmod 0755 /usr/local/bin/pecheck.py
 COPY guard.py /opt/hextopsy/guard.py
 RUN mkdir -p /input /rules \
     && groupadd -g 65532 hextopsy \

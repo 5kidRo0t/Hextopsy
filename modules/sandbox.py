@@ -1,5 +1,6 @@
 """Rootless Podman execution boundary for Hextopsy (GPL-3.0-or-later)."""
 import json
+import fcntl
 import os
 import re
 import selectors
@@ -12,6 +13,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from .engine_state import resolve_image, ID
+from .image_update import open_lock
 
 IMAGE = "localhost/hextopsy-tools:0.4"
 MAX_SAMPLE = 100 * 1024 * 1024
@@ -60,7 +63,7 @@ def terminal_safe(value):
 
 
 class Sandbox:
-    def __init__(self):
+    def __init__(self, *, image=None):
         if os.getuid() == 0 or os.geteuid() == 0:
             raise SandboxError("Run as a normal user, never with sudo or as root.")
         if not (podman := shutil.which("podman")):
@@ -84,7 +87,23 @@ class Sandbox:
         self.seccomp = next((p for p in profiles if p.is_file()), None)
         if self.seccomp is None:
             raise SandboxError("The Podman seccomp profile is missing; analysis refused.")
-        result = self.command(["image", "inspect", "--format", "{{.Id}}", IMAGE])
+        try:
+            # Candidate overrides are only accepted as immutable local image IDs.
+            if image is not None and not ID.fullmatch(image):
+                raise ValueError("Invalid candidate image ID")
+            if image is None:
+                # The shared lock lives as long as this Sandbox instance.
+                # Updates/rollbacks hold the exclusive lock; other analyses may share it.
+                self._analysis_lock = os.fdopen(open_lock(), "a")
+                try:
+                    fcntl.flock(self._analysis_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError:
+                    self._analysis_lock.close()
+                    raise SandboxError("An image update is in progress. Try again after it completes.")
+            selected = image if image is not None else resolve_image(IMAGE)
+        except (OSError, ValueError, KeyError) as error:
+            raise SandboxError(f"Cannot resolve tools image: {error}") from error
+        result = self.command(["image", "inspect", "--format", "{{.Id}}", selected])
         self.image = result.stdout.strip()
         if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", self.image):
             raise SandboxError("Cannot resolve the local tools image ID.")

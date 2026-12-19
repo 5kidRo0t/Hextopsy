@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate the live isolation boundary before dispatching ONE tool."""
 import errno
+import hashlib
 import json
 import os
 import socket
@@ -131,6 +132,24 @@ def probe(marker):
     print("[OK] No external network, host-only file, runtime sockets or KVM/FUSE devices")
     print("[OK] CPU, memory, swap and PID limits active")
     print("[OK] All seven tools present; strings and YARA smoke tests passed")
+    # Report the exact package inventory from inside the verified sandbox.
+    packages = ("binwalk", "python3-binwalk", "binutils", "libimage-exiftool-perl",
+                "yara", "python3-pefile", "python3-yara")
+    output = subprocess.check_output(
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\n", *packages],
+        text=True, timeout=5)
+    versions = dict(line.split("\t", 1) for line in output.splitlines())
+    for python, names in (
+        ("/opt/peframe/bin/python", ("peframe-ds",)),
+        ("/opt/floss/bin/python", ("flare-floss", "platformdirs")),
+    ):
+        output = subprocess.check_output(
+            [python, "-c", "import importlib.metadata as m,json,sys; print(json.dumps({n:m.version(n) for n in sys.argv[1:]}))", *names],
+            text=True, timeout=5)
+        versions.update(json.loads(output))
+    versions["pecheck.py SHA256"] = hashlib.sha256(
+        Path(TOOL_PATHS["pecheck.py"]).read_bytes()).hexdigest()
+    print("HEXTOPSY VERSIONS " + json.dumps(versions, sort_keys=True))
     print("HEXTOPSY ISOLATION OK")
 
 

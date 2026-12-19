@@ -48,12 +48,6 @@ except (AssertionError, KeyError, ValueError, OSError, subprocess.SubprocessErro
     sys.exit(1)
 PY
 
-echo "[*] Building isolated tools image; Internet is required for installation only."
-# The build context contains ONLY the Containerfile and guard, not the repository or samples.
-podman --remote=false build --pull=always --no-cache \
-    --tag localhost/hextopsy-tools:0.4 \
-    --file containers/Containerfile containers
-
-echo "[*] Running live isolation verification..."
-python3 tests/verify_isolation.py
+# Use the same candidate build and live isolation tests as update.sh.
+bash update.sh
 echo "[+] Installation complete. Run: python3 hextopsy.py <file>"
